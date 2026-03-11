@@ -53,3 +53,25 @@ export function parseSlackMessageUrl(input: string): SlackMessageRef {
   const workspace_url = `${url.protocol}//${url.host}`;
   return { workspace_url, channel_id, message_ts, thread_ts_hint, raw: input, possiblyTruncated };
 }
+
+function tsToSlackMessageId(ts: string): string {
+  const [seconds, micros = ""] = ts.split(".");
+  return `p${seconds}${micros.padEnd(6, "0").slice(0, 6)}`;
+}
+
+export function buildSlackMessageUrl(input: {
+  workspace_url: string;
+  channel_id: string;
+  message_ts: string;
+  thread_ts?: string;
+}): string {
+  const base = `${input.workspace_url}/archives/${input.channel_id}/${tsToSlackMessageId(input.message_ts)}`;
+  if (!input.thread_ts || input.thread_ts === input.message_ts) {
+    return base;
+  }
+  const params = new URLSearchParams({
+    thread_ts: input.thread_ts,
+    cid: input.channel_id,
+  });
+  return `${base}?${params.toString()}`;
+}

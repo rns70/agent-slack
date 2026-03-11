@@ -22,8 +22,13 @@ export type SearchOptions = {
   download?: boolean;
 };
 
+export type SearchResultMessage = CompactSlackMessage & {
+  channel_name?: string;
+  url?: string;
+};
+
 export type SearchResult = {
-  messages?: Omit<CompactSlackMessage, "channel_id" | "thread_ts">[];
+  messages?: SearchResultMessage[];
   files?: { title?: string; mimetype?: string; mode?: string; path: string }[];
 };
 
@@ -54,6 +59,7 @@ export async function searchSlack(input: {
     if (input.options.channels?.length) {
       out.messages = await searchMessagesInChannelsFallback(input.client, {
         auth: input.auth,
+        workspace_url: input.options.workspace_url,
         query: input.options.query,
         channels: input.options.channels,
         user: input.options.user,

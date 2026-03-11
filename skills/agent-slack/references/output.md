@@ -22,6 +22,7 @@ Use `--max-body-chars` to cap message bodies for token budget control.
 ## Search shapes (high-level)
 
 - `search messages|all` returns `messages: [ ... ]`
+  - each message may include `channel_id`, `thread_ts`, `channel_name`, and canonical Slack `url`
 - `search files|all` returns `files: [ ... ]`
 
 Use `--max-content-chars` (messages) and `--limit` to control size.

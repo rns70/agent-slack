@@ -1,11 +1,12 @@
 import type { SlackApiClient, SlackAuth } from "./client.ts";
 import type { CompactSlackMessage, SlackFileSummary, SlackMessageSummary } from "./messages.ts";
+import type { SearchResultMessage } from "./search.ts";
 import { fetchMessage, toCompactMessage } from "./messages.ts";
-import { resolveChannelId } from "./channels.ts";
+import { resolveChannelId, resolveChannelName } from "./channels.ts";
 import { ensureDownloadsDir } from "../lib/tmp-paths.ts";
 import { downloadSlackFile } from "./files.ts";
 import { renderSlackMessageContent } from "./render.ts";
-import { parseSlackMessageUrl } from "./url.ts";
+import { buildSlackMessageUrl, parseSlackMessageUrl } from "./url.ts";
 import { inferExt } from "./search-file-ext.ts";
 import { dateToUnixSeconds, resolveUserId } from "./search-query.ts";
 import { asArray, getNumber, getString, isRecord } from "../lib/object-type-guards.ts";
@@ -25,7 +26,7 @@ export async function searchMessagesViaSearchApi(
     download: boolean;
     rawMatches: Record<string, unknown>[];
   },
-): Promise<Omit<CompactSlackMessage, "channel_id" | "thread_ts">[]> {
+): Promise<SearchResultMessage[]> {
   const matches = input.rawMatches;
   if (matches.length === 0) {
     return [];
@@ -63,7 +64,7 @@ export async function searchMessagesViaSearchApi(
 
   const downloadedPaths: Record<string, string> = {};
   const downloadsDir = input.download ? await ensureDownloadsDir() : null;
-  const out: Omit<CompactSlackMessage, "channel_id" | "thread_ts">[] = [];
+  const out: SearchResultMessage[] = [];
 
   for (const ref of messageRefs) {
     let full: SlackMessageSummary | null = null;
@@ -108,7 +109,13 @@ export async function searchMessagesViaSearchApi(
     if (!passesContentTypeFilter(compact, input.contentType)) {
       continue;
     }
-    out.push(stripThreadListFields(compact));
+    out.push(
+      toSearchResultMessage({
+        message: compact,
+        workspace_url: input.workspace_url,
+        channel_name: getChannelNameFromRawMatch(matches, ref.channel_id),
+      }),
+    );
     if (out.length >= input.limit) {
       break;
     }
@@ -121,6 +128,7 @@ export async function searchMessagesInChannelsFallback(
   client: SlackApiClient,
   input: {
     auth: SlackAuth;
+    workspace_url?: string;
     query: string;
     channels: string[];
     user?: string;
@@ -131,8 +139,9 @@ export async function searchMessagesInChannelsFallback(
     contentType: ContentType;
     download: boolean;
   },
-): Promise<Omit<CompactSlackMessage, "channel_id" | "thread_ts">[]> {
+): Promise<SearchResultMessage[]> {
   const channelIds = await Promise.all(input.channels.map((c) => resolveChannelId(client, c)));
+  const channelNames = new Map<string, string>();
   const queryLower = input.query.trim().toLowerCase();
 
   const userId = input.user ? await resolveUserId(client, input.user) : undefined;
@@ -143,9 +152,12 @@ export async function searchMessagesInChannelsFallback(
   const downloadsDir = input.download ? await ensureDownloadsDir() : null;
   const downloadedPaths: Record<string, string> = {};
 
-  const results: Omit<CompactSlackMessage, "channel_id" | "thread_ts">[] = [];
+  const results: SearchResultMessage[] = [];
 
   for (const channelId of channelIds) {
+    const channelName =
+      channelNames.get(channelId) ?? (await resolveChannelName(client, channelId));
+    channelNames.set(channelId, channelName);
     let cursorLatest: string | undefined;
     for (;;) {
       const resp = await client.api("conversations.history", {
@@ -198,7 +210,13 @@ export async function searchMessagesInChannelsFallback(
           continue;
         }
 
-        results.push(stripThreadListFields(compact));
+        results.push(
+          toSearchResultMessage({
+            message: compact,
+            workspace_url: input.workspace_url,
+            channel_name: channelName,
+          }),
+        );
         if (results.length >= input.limit) {
           return results;
         }
@@ -243,11 +261,40 @@ function passesContentTypeFilter(m: CompactSlackMessage, contentType: ContentTyp
   return true;
 }
 
-function stripThreadListFields(
-  m: CompactSlackMessage,
-): Omit<CompactSlackMessage, "channel_id" | "thread_ts"> {
-  const { channel_id: _channelId, thread_ts: _threadTs, ...rest } = m;
-  return rest;
+function getChannelNameFromRawMatch(
+  matches: Record<string, unknown>[],
+  channelId: string,
+): string | undefined {
+  for (const match of matches) {
+    const channel = isRecord(match.channel) ? match.channel : null;
+    if (!channel || getString(channel.id) !== channelId) {
+      continue;
+    }
+    const name = getString(channel.name)?.trim();
+    if (name) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
+export function toSearchResultMessage(input: {
+  message: CompactSlackMessage;
+  workspace_url?: string;
+  channel_name?: string;
+}): SearchResultMessage {
+  return {
+    ...input.message,
+    channel_name: input.channel_name,
+    url: input.workspace_url
+      ? buildSlackMessageUrl({
+          workspace_url: input.workspace_url,
+          channel_id: input.message.channel_id,
+          message_ts: input.message.ts,
+          thread_ts: input.message.thread_ts,
+        })
+      : undefined,
+  };
 }
 
 async function downloadFilesForMessage(input: {
